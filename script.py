@@ -1,9 +1,10 @@
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 import psycopg2
 import os
+from PIL import Image
 
-# ================= НАСТРОЙКИ БД =================
+# ================= НАСТРОЙКИ =================
 DB_CONFIG = {
     "database": "postgres",
     "user": "postgres",
@@ -12,61 +13,55 @@ DB_CONFIG = {
     "port": "5432"
 }
 
+IMAGE_DIR = "images"
+if not os.path.exists(IMAGE_DIR):
+    os.makedirs(IMAGE_DIR)
+
+current_search = ""
+current_sort = None
+current_supplier = None
+
+edit_window_open = False
+
 
 def get_db_connection():
     try:
         return psycopg2.connect(**DB_CONFIG)
     except Exception as e:
-        messagebox.showerror("Ошибка подключения", f"Не удалось подключиться к БД:\n{e}")
+        messagebox.showerror("Ошибка БД", str(e))
         return None
 
 
-# ================= ОКНО АВТОРИЗАЦИИ =================
+# ================= АВТОРИЗАЦИЯ =================
 def create_login_window():
     win = tk.Tk()
     win.title("Авторизация")
-    win.geometry("320x220")
-    win.resizable(False, False)
+    win.geometry("300x200")
 
-    tk.Label(win, text="Логин:", font=("Arial", 10)).pack(pady=(20, 0))
-    login_entry = tk.Entry(win, width=30)
-    login_entry.pack(pady=5)
+    tk.Label(win, text="Логин").pack()
+    login = tk.Entry(win)
+    login.pack()
 
-    tk.Label(win, text="Пароль:", font=("Arial", 10)).pack()
-    pass_entry = tk.Entry(win, show="*", width=30)
-    pass_entry.pack(pady=5)
+    tk.Label(win, text="Пароль").pack()
+    password = tk.Entry(win, show="*")
+    password.pack()
 
     def do_login():
-        login = login_entry.get().strip()
-        password = pass_entry.get()
-
-        if not login or not password:
-            messagebox.showwarning("Внимание", "Заполните все поля!")
-            return
-
         conn = get_db_connection()
         if not conn: return
+        cur = conn.cursor()
+        cur.execute("SELECT password, name, role_id FROM users WHERE login=%s", (login.get(),))
+        user = cur.fetchone()
+        conn.close()
 
-        try:
-            cur = conn.cursor()
-            cur.execute('SELECT "password", "name", role_id FROM public.users WHERE login = %s', (login,))
-            user = cur.fetchone()
-            conn.close()
+        if user and user[0] == password.get():
+            win.destroy()
+            open_main_window(user[1], user[2])
+        else:
+            messagebox.showerror("Ошибка", "Неверный логин")
 
-            if user and user[0] == password:
-                win.destroy()
-                open_main_window(user[1], user[2])  # Передаем ФИО и role_id
-            else:
-                messagebox.showerror("Ошибка", "Неверный логин или пароль!")
-        except Exception as e:
-            messagebox.showerror("Ошибка БД", str(e))
-
-    def do_guest():
-        win.destroy()
-        open_main_window("Гость", 0)  # Гость: role_id = 0
-
-    tk.Button(win, text="Войти", command=do_login, width=20).pack(pady=10)
-    tk.Button(win, text="Войти как Гость", command=do_guest, width=20).pack()
+    tk.Button(win, text="Войти", command=do_login).pack(pady=10)
+    tk.Button(win, text="Гость", command=lambda: [win.destroy(), open_main_window("Гость", 0)]).pack()
 
     win.mainloop()
 
@@ -74,351 +69,405 @@ def create_login_window():
 # ================= ГЛАВНОЕ ОКНО =================
 def open_main_window(user_name, role_id):
     main = tk.Tk()
-    main.title(f"Каталог товаров - {get_role_name(role_id)}")
+    main.title("Каталог товаров")
     main.geometry("1200x700")
 
-    # --- Верхняя панель ---
-    top_frame = tk.Frame(main)
-    top_frame.pack(fill="x", padx=10, pady=5)
+    top = tk.Frame(main)
+    top.pack(fill="x")
+    tk.Label(top, text=f"👤 {user_name}", font=("Arial", 12, "bold")).pack(side="right")
 
-    tk.Label(top_frame, text=f"👤 {user_name}", font=("Arial", 12, "bold"), fg="#333").pack(side="right")
+    ctrl = tk.Frame(main)
+    ctrl.pack(fill="x", padx=10, pady=5)
 
+    # Кнопка выхода
     def logout():
         main.destroy()
         create_login_window()
 
-    tk.Button(top_frame, text="🚪 Выход", command=logout, bg="#ff6b6b", fg="white").pack(side="right", padx=10)
+    tk.Button(top, text="Выйти", fg="white", bg="red", command=logout).pack(side="right", padx=5)
+    # Поиск
+    tk.Label(ctrl, text="Поиск").pack(side="left")
+    search_entry = tk.Entry(ctrl)
+    search_entry.pack(side="left")
 
-    # --- Панель управления товарами ---
-    product_ctrl_frame = tk.Frame(main)
-    product_ctrl_frame.pack(fill="x", padx=10, pady=5)
+    def do_search():
+        global current_search
+        current_search = search_entry.get()
+        load_products(tree)
 
-    # Кнопки управления
-    btn_search = tk.Button(product_ctrl_frame, text="🔍 Поиск")
-    btn_sort = tk.Button(product_ctrl_frame, text="🔃 Сортировка")
-    btn_filter = tk.Button(product_ctrl_frame, text="🔽 Фильтр")
-    btn_add_product = tk.Button(product_ctrl_frame, text="➕ Добавить товар", state="disabled")
-    btn_edit_product = tk.Button(product_ctrl_frame, text="✏️ Редактировать", state="disabled")
-    btn_delete_product = tk.Button(product_ctrl_frame, text="❌ Удалить товар", state="disabled")
+    tk.Button(ctrl, text="🔍", command=do_search).pack(side="left")
 
-    # Разграничение прав для товаров
-    if role_id == 1:  # Администратор - полный доступ
-        btn_search.config(state="normal", command=lambda: search_products(tree))
-        btn_sort.config(state="normal", command=lambda: sort_products(tree))
-        btn_filter.config(state="normal", command=lambda: filter_products(tree))
-        btn_add_product.config(state="normal", command=lambda: add_product(tree))
-        btn_edit_product.config(state="normal", command=lambda: edit_product(tree))
-        btn_delete_product.config(state="normal", command=lambda: delete_product(tree))
+    # Фильтр
+    tk.Label(ctrl, text="Поставщик").pack(side="left", padx=5)
+    supplier_var = tk.StringVar()
+    supplier_combo = ttk.Combobox(ctrl, textvariable=supplier_var, width=20)
+    supplier_combo.pack(side="left")
 
-    elif role_id == 2:  # Менеджер - только просмотр с фильтрацией/сортировкой/поиском
-        btn_search.config(state="normal", command=lambda: search_products(tree))
-        btn_sort.config(state="normal", command=lambda: sort_products(tree))
-        btn_filter.config(state="normal", command=lambda: filter_products(tree))
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT supplier FROM supplier")
+    suppliers = [row[0] for row in cur.fetchall()]
+    conn.close()
 
-    elif role_id == 3:  # Авторизованный клиент - только просмотр
-        btn_search.config(state="disabled")
-        btn_sort.config(state="disabled")
-        btn_filter.config(state="disabled")
-        tk.Label(product_ctrl_frame, text="(Режим просмотра)", fg="gray").pack(side="left", padx=5)
+    supplier_combo["values"] = ["Все поставщики"] + suppliers
+    supplier_combo.current(0)
 
-    else:  # Гость (role_id = 0) - только просмотр
-        btn_search.config(state="disabled")
-        btn_sort.config(state="disabled")
-        btn_filter.config(state="disabled")
-        tk.Label(product_ctrl_frame, text="(Режим Гостя: только просмотр)", fg="gray").pack(side="left", padx=5)
 
-    btn_search.pack(side="left", padx=2)
-    btn_sort.pack(side="left", padx=2)
-    btn_filter.pack(side="left", padx=2)
-    btn_add_product.pack(side="left", padx=2)
-    btn_edit_product.pack(side="left", padx=2)
-    btn_delete_product.pack(side="left", padx=2)
+    def on_supplier(event):
+        global current_supplier
+        current_supplier = supplier_var.get()
+        load_products(tree)
 
-    # --- Кнопка "Заказы" ---
-    order_btn_frame = tk.Frame(main)
-    order_btn_frame.pack(fill="x", padx=10, pady=5)
+    supplier_combo.bind("<<ComboboxSelected>>", on_supplier)
 
-    btn_orders = tk.Button(order_btn_frame, text="📦 Заказы", state="disabled")
-    if role_id in [1, 2]:  # Админ и менеджер могут просматривать заказы
-        btn_orders.config(state="normal", command=lambda: open_orders_window(role_id))
-    btn_orders.pack(side="left", padx=5)
+    # Сортировка
+    if role_id in [1, 2]:
+        tk.Button(ctrl, text="Кол-во ↑", command=lambda: set_sort("p.amount ASC", tree)).pack(side="left", padx=5)
+        tk.Button(ctrl, text="Кол-во ↓", command=lambda: set_sort("p.amount DESC", tree)).pack(side="left")
 
-    # --- Таблица товаров ---
-    cols = ("picture", "product_id", "name", "category", "desc", "brand", "supplier", "price_old", "price_new", "unit",
-            "amount", "discount")
-    tree = ttk.Treeview(main, columns=cols, show="headings", height=18)
+    # Таблица
+    cols = ("picture", "product_id", "name", "category", "desc",
+            "brand", "supplier", "price_old", "price_new",
+            "unit", "amount", "discount")
 
-    headers = ["Фото", "ID", "Наименование", "Категория", "Описание", "Производитель", "Поставщик", "Старая цена",
-               "Итоговая цена", "Ед. изм.", "Кол-во", "Скидка"]
-    widths = [60, 50, 140, 110, 180, 120, 120, 90, 100, 60, 60, 70]
+    tree = ttk.Treeview(main, columns=cols, show="headings")
 
-    for c, h, w in zip(cols, headers, widths):
+    headers = ["Фото", "ID", "Название", "Категория", "Описание",
+               "Бренд", "Поставщик", "Старая цена",
+               "Цена", "Ед.", "Кол-во", "Скидка"]
+
+    for c, h in zip(cols, headers):
         tree.heading(c, text=h)
-        tree.column(c, width=w, anchor="center", minwidth=50)
+        tree.column(c, width=120, anchor="center")
 
-    # Скрываем колонку ID для не-админов
-    if role_id != 1:
-        tree.column("product_id", width=0, stretch=False)
-
-    tree.pack(fill="both", expand=True, padx=10, pady=5)
+    tree.pack(fill="both", expand=True)
 
     tree.tag_configure("high_discount", background="#2E8B57", foreground="white")
-    tree.tag_configure("out_of_stock", background="#ADD8E6", foreground="black")
+    tree.tag_configure("out_of_stock", background="#ADD8E6")
 
-    # --- Загрузка данных ---
+    # CRUD
+    if role_id == 1:
+        btns = tk.Frame(main)
+        btns.pack()
+
+        tk.Button(btns, text="➕", command=lambda: add_product(tree)).pack(side="left")
+        tk.Button(btns, text="✏️", command=lambda: edit_product(tree)).pack(side="left")
+        tk.Button(btns, text="❌", command=lambda: delete_product(tree)).pack(side="left")
+
     load_products(tree)
-
     main.mainloop()
 
 
-def get_role_name(role_id):
-    roles = {1: "Администратор", 2: "Менеджер", 3: "Авторизованный клиент", 0: "Гость"}
-    return roles.get(role_id, "Неизвестно")
+# ================= ЗАГРУЗКА =================
+def load_products(tree):
+    tree.delete(*tree.get_children())
 
-
-def load_products(tree, search_term=None, sort_by=None, filter_by=None):
-    """Загружает товары в таблицу с возможностью поиска, сортировки и фильтрации"""
     conn = get_db_connection()
     if not conn: return
+    cur = conn.cursor()
 
-    try:
-        cur = conn.cursor()
+    query = """
+    SELECT p.product_id, p.picture, p.name, c.category_name,
+           p.description, b.brand_name, s.supplier,
+           p.price, p.discount, p.amount, p.ed_izm
+    FROM products p
+    JOIN categories c ON p.category_id=c.category_id
+    JOIN brands b ON p.brand_id=b.brand_id
+    JOIN supplier s ON p.supplier_id=s.supplier_id
+    WHERE 1=1
+    """
 
-        # Базовый запрос
-        query = """
-                SELECT p.product_id, \
-                       p.picture, \
-                       p."name", \
-                       c.category_name, \
-                       p.description,
-                       b.brand_name, \
-                       s.supplier_id, \
-                       p.price, \
-                       p.discount, \
-                       p.amount, \
-                       p.ed_izm
-                FROM public.products p
-                         JOIN public.categories c ON p.category_id = c.category_id
-                         JOIN public.brands b ON p.brand_id = b.brand_id
-                         JOIN public.supplier s ON p.supplier_id = s.supplier_id \
-                """
+    params = []
 
-        params = []
+    if current_search:
+        query += """ AND (
+            p.name ILIKE %s OR
+            c.category_name ILIKE %s OR
+            b.brand_name ILIKE %s OR
+            s.supplier ILIKE %s
+        )"""
+        pattern = f"%{current_search}%"
+        params += [pattern]*4
 
-        # Поиск
-        if search_term:
-            query += " WHERE p.name ILIKE %s OR c.category_name ILIKE %s OR b.brand_name ILIKE %s"
-            search_pattern = f"%{search_term}%"
-            params = [search_pattern, search_pattern, search_pattern]
+    if current_supplier and current_supplier != "Все поставщики":
+        query += " AND s.supplier=%s"
+        params.append(current_supplier)
 
-        # Сортировка
-        if sort_by:
-            sort_mapping = {
-                "name": "p.name",
-                "price_asc": "p.price ASC",
-                "price_desc": "p.price DESC",
-                "discount": "p.discount DESC"
-            }
-            if sort_by in sort_mapping:
-                query += f" ORDER BY {sort_mapping[sort_by]}"
-            else:
-                query += " ORDER BY p.product_id"
-        else:
-            query += " ORDER BY p.product_id"
+    if current_sort:
+        query += f" ORDER BY {current_sort}"
+    else:
+        query += " ORDER BY p.product_id"
 
-        cur.execute(query, params)
-        rows = cur.fetchall()
-        conn.close()
+    cur.execute(query, params)
 
-        tree.delete(*tree.get_children())
+    for row in cur.fetchall():
+        pid, pic, name, cat, desc, brand, supp, price, disc, amount, unit = row
 
-        placeholder = "picture.png"
-        if not os.path.exists(placeholder):
-            placeholder = "[Нет фото]"
+        final = round(price * (1 - disc / 100), 2)
 
-        for row in rows:
-            product_id, pic, name, cat, desc, brand, supp, price, disc, amount, unit = row
+        tags = ()
+        if disc > 15:
+            tags = ("high_discount",)
+        elif amount <= 0:
+            tags = ("out_of_stock",)
 
-            img_val = pic if pic else placeholder
-            final_price = round(price * (1 - disc / 100.0), 2)
-            old_price_val = f"{price} ₽" if disc > 0 else ""
-            new_price_val = f"{final_price} ₽"
+        tree.insert("", "end", values=(
+            pic, pid, name, cat, desc, brand, supp,
+            f"{price} ₽", f"{final} ₽",
+            unit, amount, f"{disc}%"
+        ), tags=tags)
 
-            tags = ()
-            if disc > 15:
-                tags = ("high_discount",)
-            elif amount <= 0:
-                tags = ("out_of_stock",)
-
-            tree.insert("", "end", values=(
-                img_val, product_id, name, cat, desc, brand, supp, old_price_val, new_price_val, unit, amount,
-                f"{disc}%"
-            ), tags=tags)
-
-    except Exception as e:
-        messagebox.showerror("Ошибка загрузки", f"Не удалось загрузить товары:\n{e}")
+    conn.close()
 
 
-# Функции для работы с товарами
-def search_products(tree):
-    search_window = tk.Toplevel()
-    search_window.title("Поиск товаров")
-    search_window.geometry("300x100")
-
-    tk.Label(search_window, text="Введите текст для поиска:").pack(pady=10)
-    entry = tk.Entry(search_window, width=30)
-    entry.pack(pady=5)
-
-    def do_search():
-        search_term = entry.get()
-        search_window.destroy()
-        load_products(tree, search_term=search_term)
-
-    tk.Button(search_window, text="Искать", command=do_search).pack(pady=5)
-
-
-def sort_products(tree):
-    sort_window = tk.Toplevel()
-    sort_window.title("Сортировка товаров")
-    sort_window.geometry("250x200")
-
-    tk.Label(sort_window, text="Выберите параметр сортировки:").pack(pady=10)
-
-    sort_options = [
-        ("По названию", "name"),
-        ("По цене (возрастание)", "price_asc"),
-        ("По цене (убывание)", "price_desc"),
-        ("По скидке", "discount")
-    ]
-
-    for text, value in sort_options:
-        tk.Button(sort_window, text=text, width=25,
-                  command=lambda v=value: [sort_window.destroy(), load_products(tree, sort_by=v)]).pack(pady=3)
-
-
-def filter_products(tree):
-    filter_window = tk.Toplevel()
-    filter_window.title("Фильтр товаров")
-    filter_window.geometry("300x150")
-
-    tk.Label(filter_window, text="Фильтр по категории (будет реализован)").pack(pady=10)
-    tk.Label(filter_window, text="Функция в разработке").pack()
-    tk.Button(filter_window, text="Закрыть", command=filter_window.destroy).pack(pady=10)
-
-
+# ================= ADD =================
 def add_product(tree):
-    messagebox.showinfo("Добавление", "Функция добавления товара будет здесь реализована")
+    product_form(tree)
 
 
+# ================= EDIT =================
 def edit_product(tree):
-    selected = tree.selection()
-    if not selected:
-        messagebox.showwarning("Внимание", "Выберите товар для редактирования")
+    global edit_window_open
+
+    if edit_window_open:
+        messagebox.showwarning("Внимание", "Окно уже открыто")
         return
-    messagebox.showinfo("Редактирование", "Функция редактирования товара будет здесь реализована")
+
+    sel = tree.selection()
+    if not sel:
+        messagebox.showwarning("Ошибка", "Выберите товар")
+        return
+
+    pid = tree.item(sel[0])["values"][1]
+    product_form(tree, pid)
 
 
+# ================= ФОРМА =================
+def product_form(tree, product_id=None):
+    global edit_window_open
+    edit_window_open = True
+
+    win = tk.Toplevel()
+    win.geometry("400x650")
+
+    image_path = None
+
+    # загрузка данных если редактирование
+    if product_id:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("""
+        SELECT name, description, price, amount, discount,
+               category_id, brand_id, supplier_id, ed_izm, picture
+        FROM products WHERE product_id=%s
+        """, (product_id,))
+        data = cur.fetchone()
+        conn.close()
+    else:
+        data = None
+
+    def on_close():
+        global edit_window_open
+        edit_window_open = False
+        win.destroy()
+
+    win.protocol("WM_DELETE_WINDOW", on_close)
+
+    # --- поля ---
+    tk.Label(win, text="Артикул").pack()
+    id_e = tk.Entry(win)
+    id_e.pack()
+
+    if product_id:
+        id_e.insert(0, product_id)
+        id_e.config(state="readonly")
+
+    tk.Label(win, text="Название").pack()
+    name_e = tk.Entry(win)
+    name_e.pack()
+
+    tk.Label(win, text="Описание").pack()
+    desc_e = tk.Entry(win)
+    desc_e.pack()
+
+    tk.Label(win, text="Цена").pack()
+    price_e = tk.Entry(win)
+    price_e.pack()
+
+    tk.Label(win, text="Количество").pack()
+    amount_e = tk.Entry(win)
+    amount_e.pack()
+
+    tk.Label(win, text="Скидка").pack()
+    disc_e = tk.Entry(win)
+    disc_e.pack()
+
+    tk.Label(win, text="Ед. изм.").pack()
+    unit_e = tk.Entry(win)
+    unit_e.insert(0, "шт.")
+    unit_e.pack()
+
+    # загрузка справочников
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    cur.execute("SELECT category_id, category_name FROM categories")
+    categories = {name: cid for cid, name in cur.fetchall()}
+
+    cur.execute("SELECT brand_id, brand_name FROM brands")
+    brands = {name: bid for bid, name in cur.fetchall()}
+
+    cur.execute("SELECT supplier_id, supplier FROM supplier")
+    suppliers = {name: sid for sid, name in cur.fetchall()}
+
+    conn.close()
+
+    tk.Label(win, text="Категория").pack()
+    cat_var = tk.StringVar()
+    cat_combo = ttk.Combobox(win, textvariable=cat_var, values=list(categories.keys()))
+    cat_combo.pack()
+
+    tk.Label(win, text="Бренд").pack()
+    brand_var = tk.StringVar()
+    brand_combo = ttk.Combobox(win, textvariable=brand_var, values=list(brands.keys()))
+    brand_combo.pack()
+
+    tk.Label(win, text="Поставщик").pack()
+    supp_var = tk.StringVar()
+    supp_combo = ttk.Combobox(win, textvariable=supp_var, values=list(suppliers.keys()))
+    supp_combo.pack()
+
+    # заполнение при редактировании
+    if data:
+        name_e.insert(0, data[0])
+        desc_e.insert(0, data[1])
+        price_e.insert(0, data[2])
+        amount_e.insert(0, data[3])
+        disc_e.insert(0, data[4])
+        unit_e.delete(0, tk.END)
+        unit_e.insert(0, data[8])
+
+        for k, v in categories.items():
+            if v == data[5]:
+                cat_var.set(k)
+        for k, v in brands.items():
+            if v == data[6]:
+                brand_var.set(k)
+        for k, v in suppliers.items():
+            if v == data[7]:
+                supp_var.set(k)
+
+        image_path = data[9]
+
+    # изображение
+    def load_image():
+        nonlocal image_path
+        file = filedialog.askopenfilename(filetypes=[("Image", "*.png *.jpg *.jpeg")])
+        if not file:
+            return
+        img = Image.open(file)
+        img = img.resize((300, 200))
+        path = os.path.join(IMAGE_DIR, os.path.basename(file))
+        img.save(path)
+        image_path = path
+
+    tk.Button(win, text="📷 Фото", command=load_image).pack(pady=5)
+
+    def save():
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+
+            if product_id:
+                cur.execute("""
+                UPDATE products SET name=%s, description=%s, price=%s,
+                amount=%s, discount=%s, category_id=%s,
+                brand_id=%s, supplier_id=%s, ed_izm=%s, picture=%s
+                WHERE product_id=%s
+                """, (
+                    name_e.get(), desc_e.get(), float(price_e.get()),
+                    int(amount_e.get()), float(disc_e.get()),
+                    categories[cat_var.get()],
+                    brands[brand_var.get()],
+                    suppliers[supp_var.get()],
+                    unit_e.get(), image_path, product_id
+                ))
+            else:
+                cur.execute("""
+                INSERT INTO products(
+                product_id,name,description,price,amount,discount,
+                category_id,brand_id,supplier_id,ed_izm,picture)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                """, (
+                    id_e.get(), name_e.get(), desc_e.get(),
+                    float(price_e.get()), int(amount_e.get()),
+                    float(disc_e.get()),
+                    categories[cat_var.get()],
+                    brands[brand_var.get()],
+                    suppliers[supp_var.get()],
+                    unit_e.get(), image_path
+                ))
+
+            conn.commit()
+            conn.close()
+
+            load_products(tree)
+            on_close()
+
+        except Exception as e:
+            messagebox.showerror("Ошибка", str(e))
+
+    tk.Button(win, text="Сохранить", command=save).pack(pady=10)
+
+
+# ================= DELETE =================
 def delete_product(tree):
-    selected = tree.selection()
-    if not selected:
+    sel = tree.selection()
+    if not sel:
         messagebox.showwarning("Внимание", "Выберите товар для удаления")
         return
 
-    if messagebox.askyesno("Подтверждение", "Вы уверены, что хотите удалить выбранный товар?"):
-        messagebox.showinfo("Удаление", "Функция удаления товара будет здесь реализована")
+    pid = tree.item(sel[0])["values"][1]  # Артикул товара
+    pic_path = tree.item(sel[0])["values"][0]  # Путь к изображению
 
-
-# ================= ОКНО ЗАКАЗОВ =================
-def open_orders_window(role_id):
-    orders_win = tk.Toplevel()
-    orders_win.title("Управление заказами")
-    orders_win.geometry("900x500")
-
-    tk.Label(orders_win, text=f"Заказы (Роль: {get_role_name(role_id)})", font=("Arial", 14)).pack(pady=10)
-
-    # Таблица заказов
-    cols = ("order_id", "data", "data_dostavki", "adress", "user_id", "code", "status")
-    tree = ttk.Treeview(orders_win, columns=cols, show="headings", height=15)
-
-    headers = ["ID заказа", "Дата", "Дата доставки", "Адрес", "User ID", "Код", "Статус"]
-    widths = [70, 100, 100, 200, 70, 70, 100]
-
-    for c, h, w in zip(cols, headers, widths):
-        tree.heading(c, text=h)
-        tree.column(c, width=w, anchor="center")
-
-    tree.pack(fill="both", expand=True, padx=10, pady=5)
-
-    # Кнопки CRUD для заказов
-    ctrl_frame = tk.Frame(orders_win)
-    ctrl_frame.pack(fill="x", padx=10, pady=5)
-
-    btn_add_order = tk.Button(ctrl_frame, text="➕ Добавить заказ", state="disabled")
-    btn_edit_order = tk.Button(ctrl_frame, text="✏️ Редактировать", state="disabled")
-    btn_delete_order = tk.Button(ctrl_frame, text="❌ Удалить заказ", state="disabled")
-
-    # Разграничение прав для заказов
-    if role_id == 1:  # Только Администратор может управлять заказами
-        btn_add_order.config(state="normal", command=lambda: add_order(tree))
-        btn_edit_order.config(state="normal", command=lambda: edit_order(tree))
-        btn_delete_order.config(state="normal", command=lambda: delete_order(tree))
-    elif role_id == 2:  # Менеджер может только просматривать
-        pass  # Все кнопки остаются disabled
-
-    btn_add_order.pack(side="left", padx=5)
-    btn_edit_order.pack(side="left", padx=5)
-    btn_delete_order.pack(side="left", padx=5)
-
-    # Загрузка заказов
-    load_orders(tree)
-
-
-def load_orders(tree):
-    """Загружает заказы в таблицу"""
     conn = get_db_connection()
-    if not conn: return
+    if not conn:
+        return
+    cur = conn.cursor()
 
     try:
-        cur = conn.cursor()
-        cur.execute("""
-                    SELECT o.order_id, o."data", o.data_dostavki, o.adress, o.user_id, o.code, so.status_name
-                    FROM public.orders o
-                             JOIN public.status_order so ON o.status_id = so.status_id
-                    ORDER BY o.order_id
-                    """)
-        rows = cur.fetchall()
-        conn.close()
+        # Проверяем, есть ли товар в каких-либо заказах
+        cur.execute("SELECT 1 FROM orderitems WHERE product_id=%s LIMIT 1", (pid,))
+        if cur.fetchone():
+            messagebox.showerror("Ошибка", "Нельзя удалить товар, который есть в заказах")
+            conn.close()
+            return
 
-        tree.delete(*tree.get_children())
+        if messagebox.askyesno("Подтверждение", "Вы уверены, что хотите удалить выбранный товар?"):
+            # Удаляем товар
+            cur.execute("DELETE FROM products WHERE product_id=%s", (pid,))
+            conn.commit()
 
-        for row in rows:
-            tree.insert("", "end", values=row)
+            # Удаляем изображение с диска, если оно существует
+            if pic_path and os.path.exists(pic_path):
+                try:
+                    os.remove(pic_path)
+                except:
+                    pass
 
+            # Обновляем таблицу на экране
+            load_products(tree)
     except Exception as e:
-        messagebox.showerror("Ошибка загрузки", f"Не удалось загрузить заказы:\n{e}")
+        messagebox.showerror("Ошибка удаления", str(e))
+    finally:
+        conn.close()
+# ================= SORT =================
+def set_sort(value, tree):
+    global current_sort
+    current_sort = value
+    load_products(tree)
 
 
-def add_order(tree):
-    messagebox.showinfo("Добавление", "Функция добавления заказа будет здесь реализована")
-
-
-def edit_order(tree):
-    selected = tree.selection()
-    if not selected:
-        messagebox.showwarning("Внимание", "Выберите заказ для редактирования")
-        return
-    messagebox.showinfo("Редактирование", "Функция редактирования заказа будет здесь реализована")
-
-
-def delete_order(tree):
-    selected = tree.selection()
-    if not selected:
-        messagebox.showwarning("Внимание", "Выберите заказ для удаления")
-        return
-
-    if messagebox.askyesno("Подтверждение", "Вы уверены, что хотите удалить выбранный заказ?"):
-        messagebox.showinfo("Удаление", "Функция удаления заказа будет здесь реализована")
-
-
+# ================= СТАРТ =================
 if __name__ == "__main__":
     create_login_window()
