@@ -74,18 +74,19 @@ def open_main_window(user_name, role_id):
 
     top = tk.Frame(main)
     top.pack(fill="x")
+
     tk.Label(top, text=f"👤 {user_name}", font=("Arial", 12, "bold")).pack(side="right")
 
-    ctrl = tk.Frame(main)
-    ctrl.pack(fill="x", padx=10, pady=5)
-
-    # Кнопка выхода
     def logout():
         main.destroy()
         create_login_window()
 
     tk.Button(top, text="Выйти", fg="white", bg="red", command=logout).pack(side="right", padx=5)
-    # Поиск
+
+    ctrl = tk.Frame(main)
+    ctrl.pack(fill="x", padx=10, pady=5)
+
+    # ПОИСК
     tk.Label(ctrl, text="Поиск").pack(side="left")
     search_entry = tk.Entry(ctrl)
     search_entry.pack(side="left")
@@ -97,7 +98,7 @@ def open_main_window(user_name, role_id):
 
     tk.Button(ctrl, text="🔍", command=do_search).pack(side="left")
 
-    # Фильтр
+    # ФИЛЬТР
     tk.Label(ctrl, text="Поставщик").pack(side="left", padx=5)
     supplier_var = tk.StringVar()
     supplier_combo = ttk.Combobox(ctrl, textvariable=supplier_var, width=20)
@@ -112,7 +113,6 @@ def open_main_window(user_name, role_id):
     supplier_combo["values"] = ["Все поставщики"] + suppliers
     supplier_combo.current(0)
 
-
     def on_supplier(event):
         global current_supplier
         current_supplier = supplier_var.get()
@@ -120,12 +120,16 @@ def open_main_window(user_name, role_id):
 
     supplier_combo.bind("<<ComboboxSelected>>", on_supplier)
 
-    # Сортировка
+    # СОРТИРОВКА
     if role_id in [1, 2]:
         tk.Button(ctrl, text="Кол-во ↑", command=lambda: set_sort("p.amount ASC", tree)).pack(side="left", padx=5)
         tk.Button(ctrl, text="Кол-во ↓", command=lambda: set_sort("p.amount DESC", tree)).pack(side="left")
 
-    # Таблица
+    # КНОПКА ЗАКАЗЫ
+    if role_id in [1, 2]:
+        tk.Button(ctrl, text="📦 Заказы", command=lambda: open_orders_window(role_id)).pack(side="left", padx=10)
+
+    # ТАБЛИЦА
     cols = ("picture", "product_id", "name", "category", "desc",
             "brand", "supplier", "price_old", "price_new",
             "unit", "amount", "discount")
@@ -158,12 +162,11 @@ def open_main_window(user_name, role_id):
     main.mainloop()
 
 
-# ================= ЗАГРУЗКА =================
+# ================= ТОВАРЫ =================
 def load_products(tree):
     tree.delete(*tree.get_children())
 
     conn = get_db_connection()
-    if not conn: return
     cur = conn.cursor()
 
     query = """
@@ -220,15 +223,13 @@ def load_products(tree):
     conn.close()
 
 
-# ================= ADD =================
+# ================= CRUD ТОВАРОВ =================
 def add_product(tree):
     product_form(tree)
 
 
-# ================= EDIT =================
 def edit_product(tree):
     global edit_window_open
-
     if edit_window_open:
         messagebox.showwarning("Внимание", "Окно уже открыто")
         return
@@ -242,226 +243,236 @@ def edit_product(tree):
     product_form(tree, pid)
 
 
-# ================= ФОРМА =================
-def product_form(tree, product_id=None):
-    global edit_window_open
-    edit_window_open = True
+def delete_product(tree):
+    sel = tree.selection()
+    if not sel:
+        messagebox.showwarning("Внимание", "Выберите товар")
+        return
 
-    win = tk.Toplevel()
-    win.geometry("400x650")
+    pid = tree.item(sel[0])["values"][1]
+    pic_path = tree.item(sel[0])["values"][0]
 
-    image_path = None
-
-    # загрузка данных если редактирование
-    if product_id:
-        conn = get_db_connection()
-        cur = conn.cursor()
-        cur.execute("""
-        SELECT name, description, price, amount, discount,
-               category_id, brand_id, supplier_id, ed_izm, picture
-        FROM products WHERE product_id=%s
-        """, (product_id,))
-        data = cur.fetchone()
-        conn.close()
-    else:
-        data = None
-
-    def on_close():
-        global edit_window_open
-        edit_window_open = False
-        win.destroy()
-
-    win.protocol("WM_DELETE_WINDOW", on_close)
-
-    # --- поля ---
-    tk.Label(win, text="Артикул").pack()
-    id_e = tk.Entry(win)
-    id_e.pack()
-
-    if product_id:
-        id_e.insert(0, product_id)
-        id_e.config(state="readonly")
-
-    tk.Label(win, text="Название").pack()
-    name_e = tk.Entry(win)
-    name_e.pack()
-
-    tk.Label(win, text="Описание").pack()
-    desc_e = tk.Entry(win)
-    desc_e.pack()
-
-    tk.Label(win, text="Цена").pack()
-    price_e = tk.Entry(win)
-    price_e.pack()
-
-    tk.Label(win, text="Количество").pack()
-    amount_e = tk.Entry(win)
-    amount_e.pack()
-
-    tk.Label(win, text="Скидка").pack()
-    disc_e = tk.Entry(win)
-    disc_e.pack()
-
-    tk.Label(win, text="Ед. изм.").pack()
-    unit_e = tk.Entry(win)
-    unit_e.insert(0, "шт.")
-    unit_e.pack()
-
-    # загрузка справочников
     conn = get_db_connection()
     cur = conn.cursor()
 
-    cur.execute("SELECT category_id, category_name FROM categories")
-    categories = {name: cid for cid, name in cur.fetchall()}
+    cur.execute("SELECT 1 FROM orderitems WHERE product_id=%s LIMIT 1", (pid,))
+    if cur.fetchone():
+        messagebox.showerror("Ошибка", "Товар есть в заказах")
+        conn.close()
+        return
 
-    cur.execute("SELECT brand_id, brand_name FROM brands")
-    brands = {name: bid for bid, name in cur.fetchall()}
+    if messagebox.askyesno("Подтверждение", "Удалить товар?"):
+        cur.execute("DELETE FROM products WHERE product_id=%s", (pid,))
+        conn.commit()
+        conn.close()
 
-    cur.execute("SELECT supplier_id, supplier FROM supplier")
-    suppliers = {name: sid for sid, name in cur.fetchall()}
+        if pic_path and os.path.exists(pic_path):
+            try:
+                os.remove(pic_path)
+            except:
+                pass
+
+        load_products(tree)
+
+
+# ================= ЗАКАЗЫ =================
+def open_orders_window(role_id):
+    win = tk.Toplevel()
+    win.title("Заказы")
+    win.geometry("900x500")
+
+    cols = ("order_id", "status", "adress", "date", "delivery")
+    tree = ttk.Treeview(win, columns=cols, show="headings")
+
+    headers = ["ID", "Статус", "Адрес", "Дата", "Выдача"]
+
+    for c, h in zip(cols, headers):
+        tree.heading(c, text=h)
+        tree.column(c, width=150)
+
+    tree.pack(fill="both", expand=True)
+
+    btns = tk.Frame(win)
+    btns.pack()
+
+    if role_id == 1:
+        tk.Button(btns, text="➕", command=lambda: order_form(tree)).pack(side="left")
+        tk.Button(btns, text="✏️", command=lambda: edit_order(tree)).pack(side="left")
+        tk.Button(btns, text="❌", command=lambda: delete_order(tree)).pack(side="left")
+
+    load_orders(tree)
+
+
+def load_orders(tree):
+    tree.delete(*tree.get_children())
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    cur.execute("""
+        SELECT o.order_id,
+               s.status_name,
+               p.adress,   -- ВАЖНО: берем текст адреса
+               o.data,
+               o.data_dostavki
+        FROM orders o
+        JOIN status_order s ON o.status_id = s.status_id
+        JOIN punkt p ON o.adress = p.adress_id
+        ORDER BY o.order_id
+    """)
+
+    for row in cur.fetchall():
+        tree.insert("", "end", values=row)
 
     conn.close()
 
-    tk.Label(win, text="Категория").pack()
-    cat_var = tk.StringVar()
-    cat_combo = ttk.Combobox(win, textvariable=cat_var, values=list(categories.keys()))
-    cat_combo.pack()
 
-    tk.Label(win, text="Бренд").pack()
-    brand_var = tk.StringVar()
-    brand_combo = ttk.Combobox(win, textvariable=brand_var, values=list(brands.keys()))
-    brand_combo.pack()
+def order_form(tree, order_id=None):
+    win = tk.Toplevel()
+    win.title("Добавление / редактирование заказа")
+    win.geometry("400x450")
 
-    tk.Label(win, text="Поставщик").pack()
-    supp_var = tk.StringVar()
-    supp_combo = ttk.Combobox(win, textvariable=supp_var, values=list(suppliers.keys()))
-    supp_combo.pack()
+    # ===== ЗАГРУЗКА СПРАВОЧНИКОВ =====
+    conn = get_db_connection()
+    cur = conn.cursor()
 
-    # заполнение при редактировании
+    cur.execute("SELECT status_id, status_name FROM status_order")
+    statuses = {name: sid for sid, name in cur.fetchall()}
+
+    cur.execute("SELECT adress_id, adress FROM punkt")
+    adresses = {addr: aid for aid, addr in cur.fetchall()}
+
+    conn.close()
+
+    # ===== ДАННЫЕ ДЛЯ РЕДАКТИРОВАНИЯ =====
+    data = None
+    if order_id:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT order_id, status_id, adress, data, data_dostavki
+            FROM orders WHERE order_id=%s
+        """, (order_id,))
+        data = cur.fetchone()
+        conn.close()
+
+    # ===== ПОЛЯ =====
+
+    tk.Label(win, text="ID заказа (артикул)").pack(pady=(10, 0))
+    id_e = tk.Entry(win)
+    id_e.pack()
+
+    tk.Label(win, text="Статус заказа").pack(pady=(10, 0))
+    status_var = tk.StringVar()
+    status_combo = ttk.Combobox(win, textvariable=status_var, values=list(statuses.keys()))
+    status_combo.pack()
+
+    tk.Label(win, text="Адрес пункта выдачи").pack(pady=(10, 0))
+    addr_var = tk.StringVar()
+    addr_combo = ttk.Combobox(win, textvariable=addr_var, values=list(adresses.keys()))
+    addr_combo.pack()
+
+    tk.Label(win, text="Дата заказа (ГГГГ-ММ-ДД)").pack(pady=(10, 0))
+    date_e = tk.Entry(win)
+    date_e.pack()
+
+    tk.Label(win, text="Дата выдачи (ГГГГ-ММ-ДД)").pack(pady=(10, 0))
+    deliv_e = tk.Entry(win)
+    deliv_e.pack()
+
+    # ===== ЗАПОЛНЕНИЕ ПРИ РЕДАКТИРОВАНИИ =====
     if data:
-        name_e.insert(0, data[0])
-        desc_e.insert(0, data[1])
-        price_e.insert(0, data[2])
-        amount_e.insert(0, data[3])
-        disc_e.insert(0, data[4])
-        unit_e.delete(0, tk.END)
-        unit_e.insert(0, data[8])
+        id_e.insert(0, data[0])
+        id_e.config(state="readonly")
 
-        for k, v in categories.items():
-            if v == data[5]:
-                cat_var.set(k)
-        for k, v in brands.items():
-            if v == data[6]:
-                brand_var.set(k)
-        for k, v in suppliers.items():
-            if v == data[7]:
-                supp_var.set(k)
+        # статус
+        for name, sid in statuses.items():
+            if sid == data[1]:
+                status_var.set(name)
 
-        image_path = data[9]
+        # адрес
+        for name, aid in adresses.items():
+            if aid == data[2]:
+                addr_var.set(name)
 
-    # изображение
-    def load_image():
-        nonlocal image_path
-        file = filedialog.askopenfilename(filetypes=[("Image", "*.png *.jpg *.jpeg")])
-        if not file:
-            return
-        img = Image.open(file)
-        img = img.resize((300, 200))
-        path = os.path.join(IMAGE_DIR, os.path.basename(file))
-        img.save(path)
-        image_path = path
+        date_e.insert(0, data[3])
+        deliv_e.insert(0, data[4])
 
-    tk.Button(win, text="📷 Фото", command=load_image).pack(pady=5)
-
+    # ===== СОХРАНЕНИЕ =====
     def save():
         try:
             conn = get_db_connection()
             cur = conn.cursor()
 
-            if product_id:
+            if not status_var.get() or not addr_var.get():
+                messagebox.showwarning("Ошибка", "Выберите статус и адрес")
+                return
+
+            if order_id:
                 cur.execute("""
-                UPDATE products SET name=%s, description=%s, price=%s,
-                amount=%s, discount=%s, category_id=%s,
-                brand_id=%s, supplier_id=%s, ed_izm=%s, picture=%s
-                WHERE product_id=%s
+                    UPDATE orders
+                    SET status_id=%s, adress=%s, data=%s, data_dostavki=%s
+                    WHERE order_id=%s
                 """, (
-                    name_e.get(), desc_e.get(), float(price_e.get()),
-                    int(amount_e.get()), float(disc_e.get()),
-                    categories[cat_var.get()],
-                    brands[brand_var.get()],
-                    suppliers[supp_var.get()],
-                    unit_e.get(), image_path, product_id
+                    statuses[status_var.get()],
+                    adresses[addr_var.get()],
+                    date_e.get(),
+                    deliv_e.get(),
+                    order_id
                 ))
             else:
                 cur.execute("""
-                INSERT INTO products(
-                product_id,name,description,price,amount,discount,
-                category_id,brand_id,supplier_id,ed_izm,picture)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    INSERT INTO orders(order_id, status_id, adress, data, data_dostavki)
+                    VALUES (%s,%s,%s,%s,%s)
                 """, (
-                    id_e.get(), name_e.get(), desc_e.get(),
-                    float(price_e.get()), int(amount_e.get()),
-                    float(disc_e.get()),
-                    categories[cat_var.get()],
-                    brands[brand_var.get()],
-                    suppliers[supp_var.get()],
-                    unit_e.get(), image_path
+                    id_e.get(),
+                    statuses[status_var.get()],
+                    adresses[addr_var.get()],
+                    date_e.get(),
+                    deliv_e.get()
                 ))
 
             conn.commit()
             conn.close()
 
-            load_products(tree)
-            on_close()
+            load_orders(tree)
+            win.destroy()
 
         except Exception as e:
             messagebox.showerror("Ошибка", str(e))
 
-    tk.Button(win, text="Сохранить", command=save).pack(pady=10)
+    tk.Button(win, text="💾 Сохранить", command=save).pack(pady=20)
 
 
-# ================= DELETE =================
-def delete_product(tree):
+def edit_order(tree):
     sel = tree.selection()
     if not sel:
-        messagebox.showwarning("Внимание", "Выберите товар для удаления")
+        messagebox.showwarning("Ошибка", "Выберите заказ")
         return
 
-    pid = tree.item(sel[0])["values"][1]  # Артикул товара
-    pic_path = tree.item(sel[0])["values"][0]  # Путь к изображению
+    oid = tree.item(sel[0])["values"][0]
+    order_form(tree, oid)
 
-    conn = get_db_connection()
-    if not conn:
+
+def delete_order(tree):
+    sel = tree.selection()
+    if not sel:
+        messagebox.showwarning("Ошибка", "Выберите заказ")
         return
-    cur = conn.cursor()
 
-    try:
-        # Проверяем, есть ли товар в каких-либо заказах
-        cur.execute("SELECT 1 FROM orderitems WHERE product_id=%s LIMIT 1", (pid,))
-        if cur.fetchone():
-            messagebox.showerror("Ошибка", "Нельзя удалить товар, который есть в заказах")
-            conn.close()
-            return
+    oid = tree.item(sel[0])["values"][0]
 
-        if messagebox.askyesno("Подтверждение", "Вы уверены, что хотите удалить выбранный товар?"):
-            # Удаляем товар
-            cur.execute("DELETE FROM products WHERE product_id=%s", (pid,))
-            conn.commit()
-
-            # Удаляем изображение с диска, если оно существует
-            if pic_path and os.path.exists(pic_path):
-                try:
-                    os.remove(pic_path)
-                except:
-                    pass
-
-            # Обновляем таблицу на экране
-            load_products(tree)
-    except Exception as e:
-        messagebox.showerror("Ошибка удаления", str(e))
-    finally:
+    if messagebox.askyesno("Удалить", "Удалить заказ?"):
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("DELETE FROM orders WHERE order_id=%s", (oid,))
+        conn.commit()
         conn.close()
-# ================= SORT =================
+
+        load_orders(tree)
+
+
+# ================= СОРТИРОВКА =================
 def set_sort(value, tree):
     global current_sort
     current_sort = value
